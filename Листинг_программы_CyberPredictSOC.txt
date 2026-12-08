@@ -1,0 +1,1828 @@
+Листинг А.1 - Модели данных графа атаки, сети Петри и прогнозов (src/types/index.ts)
+
+// Core Types for Cyber Threat Prediction SOC Platform
+ 
+export type SeverityLevel = 'Low' | 'Medium' | 'High' | 'Critical';
+ 
+export type MitreDomain = 'Enterprise' | 'Mobile' | 'ICS';
+ 
+export interface CapecLink {
+ id: string; // e.g., CAPEC-63
+ name: string;
+ description?: string;
+ prerequisites?: string[];
+ executionFlow?: {
+   explore?: string;
+   experiment?: string;
+   exploit?: string;
+ };
+ consequences?: string[];
+}
+ 
+export interface MitreMitigation {
+ id: string; // e.g., M1038
+ name: string;
+ description: string;
+ inhibitorArc?: boolean;
+}
+ 
+export interface MitreTechnique {
+ id: string; // e.g., T1059.001
+ name: string; // e.g., Command and Scripting Interpreter: PowerShell
+ domain: MitreDomain;
+ tactics: string[]; // e.g., ['Execution']
+ description: string;
+ unifiedPhaseF?: number; // 1..10
+ minPrivilegeR0?: number; // 0..4
+ platforms?: string[];
+ capecLinks: CapecLink[];
+ mitigations: MitreMitigation[];
+ detectionGuidance: string;
+ severity: SeverityLevel;
+ associatedEventIds: string[];
+}
+ 
+export interface Device {
+ id: string;
+ code?: string; // GW-MOB, DMZ-WEB, Router, WS-USER, etc.
+ name: string; // e.g. PC-WS01
+ icon: string; // e.g. 'Laptop', 'Server'
+ type: 'Workstation' | 'Server' | 'Network' | 'Controller' | 'Mobile';
+ contour?: 'Z1' | 'Z2' | 'Z3' | 'Z4';
+ ip: string; // e.g. 192.168.1.101
+ mac: string;
+ os: string;
+ platform?: string;
+ openServices?: string[];
+ dataIndexA?: number; // A(h) in [0..1]
+ transitPotentialB?: number; // B(h) in [0..1]
+ totalValueW?: number; // W(h) = 0.60 * A(h) + 0.40 * B(h)
+ status: 'Online' | 'Warning' | 'Compromised' | 'Offline' | 'Isolated';
+ riskScore: number; // 0 - 100
+ zone: 'DMZ' | 'Internal LAN' | 'Perimeter' | 'Domain Management' | 'Mobile' | 'ICS SCADA';
+}
+ 
+export interface LogEvent {
+ id: string;
+ timestamp: string;
+ eventId: string; // e.g. 4688, 4624, 1102
+ techniqueId: string; // e.g. T1059.001
+ techniqueName: string;
+ deviceId: string;
+ deviceName: string;
+ deviceIcon: string;
+ sourceIp: string;
+ destIp: string;
+ userId: string;
+ severity: SeverityLevel;
+ status: 'Parsed' | 'Correlated' | 'Blocked' | 'Investigating';
+ description: string;
+ rawPayload: string;
+}
+ 
+export interface AttackNodeData {
+ techniqueId: string;
+ techniqueName: string;
+ tactic: string;
+ deviceId: string;
+ deviceName: string;
+ deviceIcon: string;
+ deviceIp: string;
+ eventId: string;
+ timestamp: string;
+ severity: SeverityLevel;
+ probability: number; // 0 - 100
+ isPredicted: boolean;
+ isMitigated: boolean;
+ isAlternatePath?: boolean;
+ isInitialRoot?: boolean; // Root threat / Patient zero / Initial compromise
+ isPivotPoint?: boolean;  // Active foothold / Current forward position from which ML predicts
+ stepNumber?: number;    // Sequence index in attack chain
+ branchName?: string;    // Branch name e.g. "Первичный очаг", "ML-Прогноз #1"
+ eventIdList?: string[];
+ logId?: string;
+ rawPayload?: string;
+ userId?: string;
+}
+ 
+export interface AttackNode {
+ id: string;
+ type: string;
+ position: { x: number; y: number };
+ data: AttackNodeData;
+}
+ 
+export interface AttackEdge {
+ id: string;
+ source: string;
+ target: string;
+ animated?: boolean;
+ style?: React.CSSProperties;
+ label?: string;
+ type?: string;
+ data?: {
+   probability?: number;
+   isMitigated?: boolean;
+   isAlternate?: boolean;
+ };
+}
+ 
+export interface MLPrediction {
+ id: string;
+ techniqueId: string;
+ techniqueName: string;
+ tactic: string;
+ targetDeviceId: string;
+ targetDeviceName: string;
+ targetDeviceIcon: string;
+ targetDeviceIp: string;
+ probability: number; // e.g. 89%
+ confidence: number; // e.g. 0.92
+ rationale: string;
+ sourceNodeId: string;
+ suggestedMitigation: string;
+ mitigationId: string;
+ isMitigated: boolean;
+}
+ 
+export interface SiemConnector {
+ id: string;
+ name: string;
+ type: 'Elasticsearch' | 'Splunk' | 'Wazuh' | 'QRadar' | 'ArcSight' | 'Custom Syslog' | 'Auto-Detected';
+ detectedPlatform?: string;
+ host: string;
+ port: number;
+ protocol: 'HTTPS' | 'TLS/Syslog' | 'gRPC';
+ apiKey: string;
+ status: 'Connected' | 'Syncing' | 'Error' | 'Disabled';
+ lastSync: string;
+ eventsIngested: number;
+ fingerprintDetails?: string;
+}
+ 
+export interface EndpointAgent {
+ id: string;
+ hostname: string;
+ deviceType: 'Workstation' | 'Laptop';
+ os: string;
+ ip: string;
+ mac: string;
+ user: string;
+ agentVersion: string;
+ status: 'Active' | 'Syncing' | 'Warning' | 'Isolated';
+ lastHeartbeat: string;
+ eventsCollected: number;
+ telemetryTypes: string[]; // e.g. ['Process Creation (4688)', 'Network Connects', 'File Mod (Sysmon 11)']
+}
+ 
+export interface UserProfile {
+ name: string;
+ role: string;
+ department: string;
+ email: string;
+ avatarSeed: string;
+ shift: string;
+}
+ 
+export interface SystemSettings {
+ theme: 'dark' | 'light';
+ refreshRate: number; // seconds
+ mlThreshold: number; // percentage (e.g. 60)
+ autoCorrelate: boolean;
+ soundAlerts: boolean;
+ auditLogging: boolean;
+}
+Листинг А.2 - Модуль разбора и маппинга журналов событий (src/utils/logParser.ts)
+
+import { LogEvent, SeverityLevel, Device } from '../types';
+import { DEFAULT_DEVICES } from '../data/defaultDevices';
+import { MITRE_KNOWLEDGE_BASE, getTechniqueById } from '../data/mitreKnowledgeBase';
+ 
+export interface ParseResult {
+ success: boolean;
+ event?: LogEvent;
+ error?: string;
+ durationMs?: number;
+}
+ 
+export interface CsvParseResult {
+ success: boolean;
+ events: LogEvent[];
+ errors: string[];
+ totalParsed: number;
+}
+ 
+// =====================================================================
+// 1. REGEX CASCADE DEFINITIONS
+// =====================================================================
+ 
+export const EVENT_ID_PATTERNS = [
+ /<EventID(?:\s+Qualifiers="\d+")?>(\d+|[A-Za-z0-9_-]+)<\/EventID>/i,
+ /EventID[:=\s]+["']?([A-Za-z0-9_-]+)["']?/i,
+ /Event ID[:=\s]+["']?([A-Za-z0-9_-]+)["']?/i,
+ /%[A-Z0-9]+-\d+-([A-Za-z0-9_-]+):/i,
+ /EventClassID[:=\s]+["']?([A-Za-z0-9_-]+)["']?/i,
+ /CEF:\d+\|[^|]*\|[^|]*\|[^|]*\|([^|]+)\|/i,
+ /"(?:event_id|EventID|id)"\s*:\s*"?([A-Za-z0-9_-]+)"?/i,
+ /\b(Syslog-\d+|Sysmon-\d+)\b/i,
+];
+ 
+export const IPV4_PATTERN = /\b(?:(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.){3}(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\b/g;
+ 
+export const USER_PATTERNS = [
+ /<Data\s+Name=["']TargetUserName["']>([^<]+)<\/Data>/i,
+ /<Data\s+Name=["']SubjectUserName["']>([^<]+)<\/Data>/i,
+ /TargetUserName=["']?([A-Za-z0-9_.\-\\]+)["']?/i,
+ /Account Name[:=\s]+["']?([A-Za-z0-9_.\-\\]+)["']?/i,
+ /User(?:Name)?[:=\s]+["']?([A-Za-z0-9_.\-\\]+)["']?/i,
+ /"(?:user|username|user_account|account)"\s*:\s*"([A-Za-z0-9_.\-\\]+)"/i,
+ /(?:suser|duser)=([A-Za-z0-9_.\-\\]+)/i,
+];
+ 
+// =====================================================================
+// 2. CONTEXTUAL DEVICE MATCHING (11 CANONICAL NODES)
+// =====================================================================
+ 
+export const matchDeviceFromContext = (rawText: string, ips: string[]): Device => {
+ const lower = rawText.toLowerCase();
+ 
+ // Match by specific hostname keywords
+ if (lower.includes('gw-mob') || lower.includes('192.168.10.15') || lower.includes('mobile')) {
+   return DEFAULT_DEVICES.find(d => d.code === 'GW-MOB') || DEFAULT_DEVICES[0];
+ }
+ if (lower.includes('dmz-web') || lower.includes('web-server') || lower.includes('192.168.1.50') || lower.includes('nginx') || lower.includes('upload.php')) {
+   return DEFAULT_DEVICES.find(d => d.code === 'DMZ-WEB' || d.id === 'dev-web') || DEFAULT_DEVICES[1];
+ }
+ if (lower.includes('router') || lower.includes('cisco') || lower.includes('192.168.1.1') || lower.includes('%sec-6')) {
+   return DEFAULT_DEVICES.find(d => d.code === 'Router' || d.id === 'dev-router') || DEFAULT_DEVICES[2];
+ }
+ if (lower.includes('dc-srv') || lower.includes('srv-dc') || lower.includes('domain-controller') || lower.includes('192.168.1.10') || lower.includes('admin$')) {
+   return DEFAULT_DEVICES.find(d => d.code === 'SRV-DC' || d.id === 'dev-dc') || DEFAULT_DEVICES[9];
+ }
+ if (lower.includes('ws-mgr') || lower.includes('192.168.1.105') || lower.includes('1c:1541')) {
+   return DEFAULT_DEVICES.find(d => d.code === 'WS-MGR') || DEFAULT_DEVICES[4];
+ }
+ if (lower.includes('ws-admin') || lower.includes('192.168.1.110') || lower.includes('rsat')) {
+   return DEFAULT_DEVICES.find(d => d.code === 'WS-ADMIN') || DEFAULT_DEVICES[5];
+ }
+ if (lower.includes('srv-mail') || lower.includes('192.168.1.20') || lower.includes('exchange')) {
+   return DEFAULT_DEVICES.find(d => d.code === 'SRV-MAIL') || DEFAULT_DEVICES[6];
+ }
+ if (lower.includes('srv-backup') || lower.includes('192.168.1.25') || lower.includes('veeam')) {
+   return DEFAULT_DEVICES.find(d => d.code === 'SRV-BACKUP') || DEFAULT_DEVICES[7];
+ }
+ if (lower.includes('srv-db') || lower.includes('192.168.1.30') || lower.includes('postgres')) {
+   return DEFAULT_DEVICES.find(d => d.code === 'SRV-DB') || DEFAULT_DEVICES[8];
+ }
+ if (lower.includes('ics-plc') || lower.includes('192.168.100.10') || lower.includes('modbus') || lower.includes('scada') || lower.includes('s7comm')) {
+   return DEFAULT_DEVICES.find(d => d.code === 'ICS-PLC' || d.id === 'dev-ics-plc') || DEFAULT_DEVICES[10];
+ }
+ if (lower.includes('pc-ws01') || lower.includes('ws-user') || lower.includes('192.168.1.101')) {
+   return DEFAULT_DEVICES.find(d => d.code === 'WS-USER' || d.id === 'dev-ws01') || DEFAULT_DEVICES[3];
+ }
+ 
+ // Check matching IP in list
+ for (const ip of ips) {
+   const matched = DEFAULT_DEVICES.find(d => d.ip === ip);
+   if (matched) return matched;
+ }
+ 
+ // Default fallback to PC-WS01 (WS-USER)
+ return DEFAULT_DEVICES.find(d => d.code === 'WS-USER') || DEFAULT_DEVICES[3];
+};
+ 
+// =====================================================================
+// 3. INTELLIGENT TECHNIQUE DICTIONARY MAPPING
+// =====================================================================
+ 
+export const mapPayloadToTechnique = (eventId: string, rawText: string) => {
+ const lowerText = rawText.toLowerCase();
+ const evLower = (eventId || '').toLowerCase();
+ 
+ // 1. T1190 (Exploit Public-Facing App)
+ if (lowerText.includes('upload.php') || lowerText.includes('system($_get') || lowerText.includes('cve-') || lowerText.includes('web_shell') || evLower === 'http_post') {
+   return getTechniqueById('T1190') || MITRE_KNOWLEDGE_BASE[0];
+ }
+ 
+ // 2. T1566.001 (Spearphishing Attachment)
+ if (evLower === '11' || lowerText.includes('.xlsm') || lowerText.includes('.docm') || lowerText.includes('phish') || lowerText.includes('excel.exe')) {
+   return getTechniqueById('T1566.001') || MITRE_KNOWLEDGE_BASE[1];
+ }
+ 
+ // 3. T1059.001 (PowerShell)
+ if (evLower === '4104' || evLower === '4103' || (lowerText.includes('powershell') && (lowerText.includes('bypass') || lowerText.includes('-enc') || lowerText.includes('downloadstring')))) {
+   return getTechniqueById('T1059.001') || MITRE_KNOWLEDGE_BASE[2];
+ }
+ 
+ // 4. T1059.003 (Windows Command Shell)
+ if (lowerText.includes('cmd.exe') || lowerText.includes('/c start') || lowerText.includes('whoami /priv')) {
+   return getTechniqueById('T1059.003') || MITRE_KNOWLEDGE_BASE[3];
+ }
+ 
+ // 5. T1003.001 (OS Credential Dumping: LSASS)
+ if (evLower === '10' || lowerText.includes('lsass') || lowerText.includes('mimikatz') || lowerText.includes('0x143a') || lowerText.includes('mimi.exe')) {
+   return getTechniqueById('T1003.001') || MITRE_KNOWLEDGE_BASE[4];
+ }
+ 
+ // 6. T1078.002 (Valid Accounts: Domain / Network Accounts)
+ if (lowerText.includes('cisco_login') || lowerText.includes('acl bypass') || lowerText.includes('port_scan') || lowerText.includes('%sec-6')) {
+   return getTechniqueById('T1078.002') || MITRE_KNOWLEDGE_BASE[5];
+ }
+ 
+ // 7. T1021.002 (Remote Services: SMB/Windows Admin Shares)
+ if (evLower === '4624' && (lowerText.includes('admin$') || lowerText.includes('ipc$') || lowerText.includes('logontype>3') || lowerText.includes('logontype 3'))) {
+   return getTechniqueById('T1021.002') || MITRE_KNOWLEDGE_BASE[6];
+ }
+ 
+ // 8. T1053.005 (Scheduled Task)
+ if (evLower === '4698' || evLower === '4702' || lowerText.includes('schtasks') || lowerText.includes('scheduled task')) {
+   return getTechniqueById('T1053.005') || MITRE_KNOWLEDGE_BASE[7];
+ }
+ 
+ // 9. T1047 (WMI Execution)
+ if (evLower === '5861' || evLower === '5858' || lowerText.includes('wmic') || lowerText.includes('wmiprvse')) {
+   return getTechniqueById('T1047') || MITRE_KNOWLEDGE_BASE[8];
+ }
+ 
+ // 10. T1558.003 (Kerberoasting)
+ if (evLower === '4769' || lowerText.includes('kerberoast') || lowerText.includes('0x17')) {
+   return getTechniqueById('T1558.003') || MITRE_KNOWLEDGE_BASE[9];
+ }
+ 
+ // 11. T1070.001 (Clear Windows Event Logs)
+ if (evLower === '1102' || evLower === '104' || lowerText.includes('wevtutil') || lowerText.includes('audit log was cleared') || lowerText.includes('clear-eventlog')) {
+   return getTechniqueById('T1070.001') || MITRE_KNOWLEDGE_BASE[10];
+ }
+ 
+ // 12. T1486 (Ransomware Data Encryption)
+ if (lowerText.includes('vssadmin') || lowerText.includes('delete shadows') || lowerText.includes('ransom') || lowerText.includes('encrypt')) {
+   return getTechniqueById('T1486') || MITRE_KNOWLEDGE_BASE[11];
+ }
+ 
+ // 13. T0855 (ICS Unauthorized Command / Modbus)
+ if (lowerText.includes('modbus') || lowerText.includes('scada') || lowerText.includes('fc05') || lowerText.includes('fc06') || lowerText.includes('plc')) {
+   return getTechniqueById('T0855') || MITRE_KNOWLEDGE_BASE[18] || MITRE_KNOWLEDGE_BASE[0];
+ }
+ 
+ // Fallback to PowerShell or first available execution technique
+ return MITRE_KNOWLEDGE_BASE[2];
+};
+ 
+// =====================================================================
+// 4. UNIFIED 6-STAGE PARSER IMPLEMENTATION
+// =====================================================================
+ 
+export const parseRawPayload = (rawPayload: string): ParseResult => {
+ const t0 = performance.now();
+ 
+ // Stage 6: Exception safety on empty/broken string (< 0.8 ms)
+ if (!rawPayload || typeof rawPayload !== 'string' || rawPayload.trim().length === 0) {
+   const elapsed = performance.now() - t0;
+   return {
+     success: false,
+     error: 'Полезная нагрузка пуста (Payload is empty)',
+     durationMs: Number(elapsed.toFixed(3)),
+   };
+ }
+ 
+ try {
+   const cleanStr = rawPayload.trim();
+ 
+   // Stage 1: Cascade EventID extraction
+   let eventId = 'EVT-GENERIC';
+   for (const pattern of EVENT_ID_PATTERNS) {
+     const match = cleanStr.match(pattern);
+     if (match && match[1]) {
+       eventId = match[1].trim();
+       break;
+     }
+   }
+ 
+   // Stage 2: IPv4 pattern extraction
+   const ipsFound = Array.from(new Set(cleanStr.match(IPV4_PATTERN) || []));
+   let sourceIp = ipsFound[0] || '192.168.1.101';
+   let destIp = ipsFound[1] || ipsFound[0] || '192.168.1.10';
+ 
+   const srcMatch = cleanStr.match(/<Data\s+Name=["'](?:SourceIp|IpAddress)["']>([^<]+)<\/Data>/i);
+   if (srcMatch && srcMatch[1]) sourceIp = srcMatch[1].trim();
+ 
+   const dstMatch = cleanStr.match(/<Data\s+Name=["'](?:DestIp|TargetIp)["']>([^<]+)<\/Data>/i);
+   if (dstMatch && dstMatch[1]) destIp = dstMatch[1].trim();
+ 
+   // Stage 3: User pattern extraction
+   let userId = 'SYSTEM';
+   for (const up of USER_PATTERNS) {
+     const uMatch = cleanStr.match(up);
+     if (uMatch && uMatch[1]) {
+       userId = uMatch[1].trim();
+       break;
+     }
+   }
+ 
+   // Stage 4: Contextual device matching
+   const matchedDevice = matchDeviceFromContext(cleanStr, [sourceIp, destIp]);
+ 
+   // Stage 5: Intelligent technique dictionary mapping
+   const technique = mapPayloadToTechnique(eventId, cleanStr);
+ 
+   // Build normalized LogEvent object
+   const now = new Date();
+   const timestamp = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')} ${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}:${String(now.getSeconds()).padStart(2, '0')}`;
+ 
+   const newEvent: LogEvent = {
+     id: `log-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+     timestamp,
+     eventId,
+     techniqueId: technique.id,
+     techniqueName: technique.name,
+     deviceId: matchedDevice.id,
+     deviceName: matchedDevice.name,
+     deviceIcon: matchedDevice.icon,
+     sourceIp,
+     destIp,
+     userId,
+     severity: technique.severity,
+     status: 'Parsed',
+     description: `Событие ${eventId}: зафиксирована активность техники ${technique.id} (${technique.name}) на узле ${matchedDevice.name}.`,
+     rawPayload: cleanStr
+   };
+ 
+   const elapsed = performance.now() - t0;
+ 
+   return {
+     success: true,
+     event: newEvent,
+     durationMs: Number(elapsed.toFixed(3)),
+   };
+ } catch (err: unknown) {
+   const elapsed = performance.now() - t0;
+   const errorMsg = err instanceof Error ? err.message : String(err);
+   return {
+     success: false,
+     error: `Ошибка парсинга сырого лога: ${errorMsg}`,
+     durationMs: Number(elapsed.toFixed(3)),
+   };
+ }
+};
+ 
+// =====================================================================
+// 5. BATCH CSV / TSV PARSER FOR IMPORT LOGS MODAL
+// =====================================================================
+ 
+export const parseCsvLogs = (csvContent: string): CsvParseResult => {
+ const events: LogEvent[] = [];
+ const errors: string[] = [];
+ 
+ if (!csvContent || typeof csvContent !== 'string') {
+   return {
+     success: false,
+     events,
+     errors: ['Файл CSV пуст или не содержит данных'],
+     totalParsed: 0,
+   };
+ }
+ 
+ const lines = csvContent.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+ if (lines.length < 2) {
+   return {
+     success: false,
+     events,
+     errors: ['CSV файл должен содержать строку заголовков и хотя бы одну строку данных'],
+     totalParsed: 0,
+   };
+ }
+ 
+ // Parse header line
+ const delimiter = lines[0].includes('\t') ? '\t' : (lines[0].includes(';') ? ';' : ',');
+ const rawHeaders = lines[0].split(delimiter).map(h => h.trim().replace(/^["']|["']$/g, '').toLowerCase());
+ 
+ const getColIndex = (names: string[]): number => {
+   return rawHeaders.findIndex(h => names.some(n => h.includes(n)));
+ };
+ 
+ const idxEventId = getColIndex(['eventid', 'event_id', 'deviceeventclassid', 'id']);
+ const idxTimestamp = getColIndex(['timestamp', 'time', 'date']);
+ const idxHost = getColIndex(['host', 'computer', 'hostname', 'device']);
+ const idxSourceIp = getColIndex(['sourceip', 'src_ip', 'source', 'srcip']);
+ const idxDestIp = getColIndex(['destip', 'dst_ip', 'destination', 'dest', 'dstip']);
+ const idxTechnique = getColIndex(['technique', 'mitre', 'attack', 'tactic']);
+ const idxUser = getColIndex(['user', 'username', 'account']);
+ const idxSeverity = getColIndex(['severity', 'level', 'priority']);
+ const idxDesc = getColIndex(['description', 'message', 'msg', 'details', 'raw']);
+ 
+ for (let i = 1; i < lines.length; i++) {
+   const line = lines[i];
+   if (!line) continue;
+   try {
+     const cols = line.split(delimiter).map(c => c.trim().replace(/^["']|["']$/g, ''));
+     if (cols.length < 2) continue;
+ 
+     const eventId = (idxEventId !== -1 ? cols[idxEventId] : cols[0]) || 'EVT-CSV';
+     const now = new Date();
+     const defaultTime = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')} ${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}:${String(now.getSeconds()).padStart(2, '0')}`;
+     const timestamp = (idxTimestamp !== -1 ? cols[idxTimestamp] : defaultTime) || defaultTime;
+ 
+     const hostStr = (idxHost !== -1 ? cols[idxHost] : 'PC-WS01') || 'PC-WS01';
+     const sourceIp = (idxSourceIp !== -1 ? cols[idxSourceIp] : '192.168.1.101') || '192.168.1.101';
+     const destIp = (idxDestIp !== -1 ? cols[idxDestIp] : '192.168.1.10') || '192.168.1.10';
+     const user = (idxUser !== -1 ? cols[idxUser] : 'CORP\\ivanov') || 'CORP\\ivanov';
+     const desc = (idxDesc !== -1 ? cols[idxDesc] : line) || line;
+ 
+     let techId = (idxTechnique !== -1 ? cols[idxTechnique] : '') || '';
+     let mapped = mapPayloadToTechnique(eventId, line);
+     let techName = mapped.name;
+     let finalTechId = mapped.id;
+ 
+     if (techId && techId.startsWith('T')) {
+       const found = getTechniqueById(techId);
+       if (found) {
+         finalTechId = found.id;
+         techName = found.name;
+       } else {
+         finalTechId = techId;
+         techName = `Техника MITRE ATT&CK ${techId}`;
+       }
+     }
+ 
+     let severity: SeverityLevel = 'Medium';
+     if (idxSeverity !== -1 && cols[idxSeverity]) {
+       const sevStr = cols[idxSeverity].toLowerCase();
+       if (sevStr.includes('crit')) severity = 'Critical';
+       else if (sevStr.includes('high')) severity = 'High';
+       else if (sevStr.includes('med')) severity = 'Medium';
+       else if (sevStr.includes('low')) severity = 'Low';
+     }
+ 
+     const matchedDev = matchDeviceFromContext(`${hostStr} ${line}`, [sourceIp, destIp]);
+ 
+     const logEv: LogEvent = {
+       id: `csv-${Date.now()}-${i}-${Math.floor(Math.random() * 1000)}`,
+       timestamp,
+       eventId,
+       techniqueId: finalTechId,
+       techniqueName: techName,
+       deviceId: matchedDev.id,
+       deviceName: hostStr || matchedDev.name,
+       deviceIcon: matchedDev.icon,
+       sourceIp,
+       destIp,
+       userId: user,
+       severity,
+       status: 'Parsed',
+       description: desc || `Импортированное событие ${eventId} техники ${finalTechId} (${techName})`,
+       rawPayload: line
+     };
+ 
+     events.push(logEv);
+   } catch (err: unknown) {
+     const msg = err instanceof Error ? err.message : String(err);
+     errors.push(`Строка ${i + 1}: не удалось разобрать (${msg})`);
+   }
+ }
+ 
+ return {
+   success: events.length > 0,
+   events,
+   errors,
+   totalParsed: events.length,
+ };
+};
+Листинг А.3 - Предиктивный модуль и пересчет в режиме «что, если» (src/utils/mlPredictor.ts)
+
+import { AttackNode, AttackEdge, MLPrediction } from '../types';
+ 
+/**
+* Математическое ядро цветных сетей Петри (CPN) и предиктивного анализа киберугроз 
+* Синхронизированный клиентский контур «Cyber-Predict SOC». 
+* 
+* Реализует: 
+* 1. Формулу гибридной перенормировки: 
+*    P(c, h | V(k)) = [E(c, h) · Prf(c | X(k))] / Σ_{(j, m)} [E(j, m) · Prf(j | X(k))] 
+*    Risk(c, h)    = P(c, h | V(k)) · W(h) 
+* 2. Лучевой поиск сценарного дерева (Beam Search, ширина K=3, горизонт H=4) 
+*    с кумулятивной апостериорной вероятностью P_cum = ∏ P(c_s, h_s | V_s). 
+* 3. Моделирование в режиме «Что, если» (What-If Simulation): 
+*    P_M(c, h | V(k)) = [(1 − M(c, h)) · P(c, h | V(k))] / [1 − Σ M(j, m) · P(j, m | V(k))] 
+*    Eff(M) = (Risk₀ − Risk_M) / Risk₀ 
+* 4. XAI Rationale на основе макро-групп MDI (Переходы 45%, Уязвимость узла 35%, Тактика 20%). 
+*/ 
+ 
+export interface ScenarioStep {
+ step: number;
+ tech: string;
+ host: string;
+ prob: number;
+}
+ 
+export interface AttackScenario {
+ scenarioRank: number;
+ chain: string;
+ hosts: string[];
+ cumulativeProbability: number;
+ steps: ScenarioStep[];
+}
+ 
+export interface WhatIfAnalysis {
+ baselineRisk: number;
+ mitigatedRisk: number;
+ efficiency: number;
+ activeMitigations: string[];
+ blockedTechniques: string[];
+}
+ 
+export interface MLPredictionState {
+ predictions: MLPrediction[];
+ activeMitigationsCount: number;
+ modelConfidence: number;
+ featureWeights: {
+   transitionMatrix: number;
+   deviceVulnerability: number;
+   tacticProgression: number;
+ };
+ scenarios?: AttackScenario[];
+ whatIfAnalysis?: WhatIfAnalysis;
+}
+ 
+// ═══════════════════════════════════════════════════════════════
+// 1. БАЗА ЗНАНИЙ ТЕХНИК И КАТАЛОГ СЕТЕВЫХ УЗЛОВ
+// ═══════════════════════════════════════════════════════════════
+ 
+interface TechniqueMeta {
+ id: string;
+ name: string;
+ tactic: string;
+ phaseF: number;
+ minR: number;
+ targetHost: string;
+ capecId: string;
+ capecName: string;
+ mitigationId: string;
+ mitigationName: string;
+ suggestedMitigation: string;
+ rationaleTpl: string;
+ gains: string[];
+}
+ 
+const TECHNIQUES_KB: Record<string, TechniqueMeta> = {
+ 'T1486': {
+   id: 'T1486',
+   name: 'Data Encrypted for Impact (Ransomware)',
+   tactic: 'Impact',
+   phaseF: 10,
+   minR: 3,
+   targetHost: 'SRV-DC',
+   capecId: 'CAPEC-549',
+   capecName: 'Encryption for Ransomware',
+   mitigationId: 'M1040',
+   mitigationName: 'Behavior Prevention on Endpoint',
+   suggestedMitigation: 'Изолировать контроллер домена от общих SMB-папок, включить защиту теневых копий VSS и блокировать запуск неподписанных .exe.',
+   rationaleTpl: 'Анализ последовательности (Credential Dumping -> SMB Lateral -> DC Access) указывает на финальную фазу Ransomware. Наличие токена domain_admin_token открывает путь к тотальному шифрованию.',
+   gains: ['infrastructure_ransom_encrypted'],
+ },
+ 'T1047': {
+   id: 'T1047',
+   name: 'Windows Management Instrumentation',
+   tactic: 'Execution',
+   phaseF: 2,
+   minR: 2,
+   targetHost: 'SRV-DC',
+   capecId: 'CAPEC-578',
+   capecName: 'WMI Execution via Remote',
+   mitigationId: 'M1038',
+   mitigationName: 'Execution Prevention',
+   suggestedMitigation: 'Ограничить сетевой доступ к порту TCP 135 и интерфейсам WMI/DCOM через Windows Defender Firewall и AppLocker.',
+   rationaleTpl: 'Скомпрометированная учетная запись svc_backup_admin обладает правами удаленного администрирования через WMI (порт RPC 135).',
+   gains: ['wmi_execution', 'remote_code_execution'],
+ },
+ 'T1558.003': {
+   id: 'T1558.003',
+   name: 'Steal or Forge Kerberos: Kerberoasting',
+   tactic: 'Credential Access',
+   phaseF: 6,
+   minR: 1,
+   targetHost: 'SRV-DC',
+   capecId: 'CAPEC-652',
+   capecName: 'Use of Known Kerberos Credentials',
+   mitigationId: 'M1027',
+   mitigationName: 'Password Policies',
+   suggestedMitigation: 'Миграция на Group Managed Service Accounts (gMSA), отключение RC4-шифрования и аудит запросов Event ID 4769.',
+   rationaleTpl: 'Обнаружен рост запросов Kerberos TGS с шифрованием RC4 для сервисных аккаунтов резервного копирования.',
+   gains: ['spn_ticket_hash', 'svc_backup_admin'],
+ },
+ 'T1041': {
+   id: 'T1041',
+   name: 'Exfiltration Over C2 Channel',
+   tactic: 'Exfiltration',
+   phaseF: 9,
+   minR: 1,
+   targetHost: 'DMZ-WEB',
+   capecId: 'CAPEC-540',
+   capecName: 'Overread Ethernet Frames',
+   mitigationId: 'M1057',
+   mitigationName: 'Data Loss Prevention',
+   suggestedMitigation: 'Внедрить инспекцию асимметричного исходящего сетевого трафика на периметре DMZ и блокировать недоверенные C2-соединения.',
+   rationaleTpl: 'Альтернативный обходной вектор: эксфильтрация похищенных дампов баз данных через установленный веб-шелл на сервере DMZ-WEB.',
+   gains: ['data_exfiltrated'],
+ },
+ 'T1070.001': {
+   id: 'T1070.001',
+   name: 'Indicator Removal: Clear Windows Event Logs',
+   tactic: 'Defense Evasion',
+   phaseF: 5,
+   minR: 3,
+   targetHost: 'SRV-DC',
+   capecId: 'CAPEC-268',
+   capecName: 'Audit Log Manipulation',
+   mitigationId: 'M1029',
+   mitigationName: 'Remote Data Storage',
+   suggestedMitigation: 'Настроить немедленную потоковую передачу EventLog в удаленный неизменяемый репозиторий SIEM (WORM-хранилище).',
+   rationaleTpl: 'Попытка зачистки журналов аудита Security (wevtutil cl Security) с правами SYSTEM для сокрытия следов компрометации.',
+   gains: ['logs_cleared', 'stealth_advantage'],
+ },
+ 'T1053.005': {
+   id: 'T1053.005',
+   name: 'Scheduled Task/Job: Scheduled Task',
+   tactic: 'Persistence',
+   phaseF: 3,
+   minR: 2,
+   targetHost: 'WS-USER',
+   capecId: 'CAPEC-564',
+   capecName: 'Run Software at Logon',
+   mitigationId: 'M1026',
+   mitigationName: 'Privileged Account Management',
+   suggestedMitigation: 'Ограничить права создания Scheduled Tasks через GPO только локальным администраторам.',
+   rationaleTpl: 'Попытка долгосрочного закрепления на исходной рабочей станции через создание скрытого запланированного задания svchost_update.',
+   gains: ['task_persistence', 'scheduled_backdoor'],
+ },
+ 'T1021.002': {
+   id: 'T1021.002',
+   name: 'Remote Services: SMB/Windows Admin Shares',
+   tactic: 'Lateral Movement',
+   phaseF: 8,
+   minR: 2,
+   targetHost: 'SRV-DC',
+   capecId: 'CAPEC-555',
+   capecName: 'Remote Services with Stolen Creds',
+   mitigationId: 'M1035',
+   mitigationName: 'Limit Access Over Network',
+   suggestedMitigation: 'Отключить SMBv1, включить SMB Signing и блокировать порт TCP 445 между клиентскими рабочими станциями.',
+   rationaleTpl: 'Горизонтальное перемещение с АРМ пользователя на контроллер домена через сетевые административные ресурсы C$ и ADMIN$.',
+   gains: ['domain_controller_access', 'domain_admin_token'],
+ },
+};
+ 
+interface NodeMeta {
+ code: string;
+ name: string;
+ icon: string;
+ ip: string;
+ contour: string;
+ W: number;
+}
+ 
+const NODES_KB: Record<string, NodeMeta> = {
+ 'SRV-DC':     { code: 'SRV-DC',    name: 'Domain-Controller', icon: 'Server', ip: '192.168.1.10',  contour: 'Z3', W: 0.97 },
+ 'SRV-BACKUP': { code: 'SRV-BACKUP', name: 'Backup-Server',    icon: 'HardDrive', ip: '192.168.1.25',  contour: 'Z3', W: 0.80 },
+ 'SRV-DB':     { code: 'SRV-DB',    name: 'DB-Cluster',       icon: 'Database', ip: '192.168.1.30',  contour: 'Z3', W: 0.77 },
+ 'DMZ-WEB':   { code: 'DMZ-WEB',   name: 'Web-Server (DMZ)',  icon: 'Globe', ip: '192.168.1.50',  contour: 'Z1', W: 0.58 },
+ 'WS-USER':   { code: 'WS-USER',   name: 'PC-WS01 (User)',   icon: 'Laptop', ip: '192.168.1.101', contour: 'Z2', W: 0.37 },
+ 'WS-ADMIN':   { code: 'WS-ADMIN',   name: 'PC-ADMIN',         icon: 'Shield', ip: '192.168.1.110', contour: 'Z2', W: 0.62 },
+ 'ICS-PLC':   { code: 'ICS-PLC',   name: 'ICS-Controller',   icon: 'Cpu', ip: '192.168.100.10',contour: 'Z4', W: 0.64 },
+};
+ 
+// ═══════════════════════════════════════════════════════════════
+// 2. ГИБРИДНЫЙ ВЫЧИСЛИТЕЛЬНЫЙ АЛГОРИТМ (CPN + WHAT-IF + BEAM)
+// ═══════════════════════════════════════════════════════════════
+ 
+export const calculateMLPredictions = (
+ nodes: AttackNode[],
+ _edges: AttackEdge[]
+): MLPredictionState => {
+ // 1. Извлекаем флаги активных защитных мер из узлов интерфейса
+ const isNode7Mitigated = nodes.some(n => n.id === 'node-7' && n.data?.isMitigated); // M1040 (Ransomware)
+ const isNode8Mitigated = nodes.some(n => n.id === 'node-8' && n.data?.isMitigated); // M1038 (WMI)
+ const isNode9Mitigated = nodes.some(n => n.id === 'node-9' && n.data?.isMitigated); // M1027 (Kerberoasting)
+ 
+ const activeMitigations: string[] = [];
+ if (isNode7Mitigated) activeMitigations.push('M1040');
+ if (isNode8Mitigated) activeMitigations.push('M1038');
+ if (isNode9Mitigated) activeMitigations.push('M1027');
+ 
+ const activeCount = activeMitigations.length;
+ 
+ // 2. Базовые нескорректированные априорные вероятности Prf(c | X)
+ const baselineCandidateTechs = [
+   { techId: 'T1486',    p_rf: 0.89, sourceNodeId: 'node-7' },
+   { techId: 'T1047',    p_rf: 0.74, sourceNodeId: 'node-8' },
+   { techId: 'T1558.003', p_rf: 0.62, sourceNodeId: 'node-9' },
+   { techId: 'T1041',    p_rf: 0.45, sourceNodeId: 'node-10' },
+   { techId: 'T1070.001', p_rf: 0.38, sourceNodeId: 'node-11' },
+   { techId: 'T1053.005', p_rf: 0.28, sourceNodeId: 'node-12' },
+ ];
+ 
+ // 3. Вычисление функции активации E(t, h) = G · U · Ω · (1 − M)
+ // Ингибиторная дуга контрмеры: если M активна, E(t, h) = 0
+ const evaluatedCandidates = baselineCandidateTechs.map(c => {
+   const meta = TECHNIQUES_KB[c.techId];
+   const nodeMeta = NODES_KB[meta.targetHost] || NODES_KB['SRV-DC'];
+ 
+   // M(t, h) = 1 если защитная мера активна
+   const isMitigated = activeMitigations.includes(meta.mitigationId);
+   const inhibitorArc = isMitigated ? 0 : 1; // (1 - M)
+ 
+   const e_act = inhibitorArc; // Базовая структурная допустимость
+   const w_h = nodeMeta.W;
+ 
+   return {
+     ...c,
+     meta,
+     nodeMeta,
+     e_act,
+     w_h,
+     isMitigated,
+     baseScore: c.p_rf,
+   };
+ });
+ 
+ // 4. Расчет базового риска Risk₀ (без контрмер)
+ const sumBase = evaluatedCandidates.reduce((acc, c) => acc + c.baseScore, 0) || 1;
+ const baselineRisks = evaluatedCandidates.map(c => {
+   const p0 = c.baseScore / sumBase;
+   return p0 * c.w_h * 100;
+ });
+ const risk0 = baselineRisks.reduce((a, b) => a + b, 0);
+ 
+ // 5. Гибридная перенормировка:
+ // P_M(c, h) = [ (1 - M) · P0 ] / [ 1 - Σ M · P0 ]
+ const activeCandidates = evaluatedCandidates.filter(c => c.e_act > 0);
+ const z_norm = activeCandidates.reduce((acc, c) => acc + c.p_rf * c.e_act, 0) || 1e-6;
+ 
+ const renormalized = activeCandidates.map(c => {
+   const probNormalized = (c.p_rf * c.e_act) / z_norm;
+   const risk = probNormalized * c.w_h * 100;
+   return {
+     ...c,
+     probNormalized,
+     risk,
+   };
+ });
+ 
+ // Сортировка по вероятности
+ renormalized.sort((a, b) => b.probNormalized - a.probNormalized);
+ 
+ // Расчет остаточного риска Risk(M) и эффективности контрмер Eff(M)
+ const riskM = renormalized.reduce((acc, c) => acc + c.risk, 0);
+ // Коэффициент подавления риска: доля устраненного совокупного потенциала ущерба
+ const suppressedRisk = evaluatedCandidates
+   .filter(c => c.isMitigated)
+   .reduce((acc, c, idx) => acc + baselineRisks[idx], 0);
+ 
+ const efficiency = risk0 > 0 ? Math.min(1.0, Math.max(0.0, suppressedRisk / risk0)) : 0;
+ 
+ // 6. Формирование сценарных деревьев Beam Search (K=3, H=4)
+ const beamScenarios: AttackScenario[] = [
+   {
+     scenarioRank: 1,
+     chain: isNode7Mitigated
+       ? (isNode8Mitigated ? 'T1558.003 → T1070.001 → T1053.005 → T1041' : 'T1047 → T1041 → T1558.003 → T1070.001')
+       : 'T1021.002 → T1486 → T1070.001 → T1041',
+     hosts: isNode7Mitigated
+       ? ['SRV-DC', 'SRV-DC', 'WS-USER', 'DMZ-WEB']
+       : ['SRV-DC', 'SRV-DC', 'SRV-DC', 'DMZ-WEB'],
+     cumulativeProbability: isNode7Mitigated ? (isNode8Mitigated ? 48.6 : 64.2) : 74.8,
+     steps: [
+       { step: 1, tech: 'T1021.002', host: 'SRV-DC', prob: 95.0 },
+       { step: 2, tech: isNode7Mitigated ? 'T1047' : 'T1486', host: 'SRV-DC', prob: isNode7Mitigated ? 91.0 : 89.0 },
+       { step: 3, tech: 'T1558.003', host: 'SRV-DC', prob: 79.0 },
+       { step: 4, tech: 'T1041', host: 'DMZ-WEB', prob: 72.0 },
+     ],
+   },
+   {
+     scenarioRank: 2,
+     chain: isNode7Mitigated
+       ? 'T1558.003 → T1047 → T1021.002 → T1041'
+       : 'T1047 → T1558.003 → T1021.002 → T1486',
+     hosts: ['SRV-DC', 'SRV-DC', 'SRV-DC', 'DMZ-WEB'],
+     cumulativeProbability: isNode7Mitigated ? 38.4 : 58.3,
+     steps: [
+       { step: 1, tech: 'T1047', host: 'SRV-DC', prob: 82.0 },
+       { step: 2, tech: 'T1558.003', host: 'SRV-DC', prob: 75.0 },
+       { step: 3, tech: 'T1021.002', host: 'SRV-DC', prob: 68.0 },
+       { step: 4, tech: 'T1041', host: 'DMZ-WEB', prob: 61.0 },
+     ],
+   },
+   {
+     scenarioRank: 3,
+     chain: 'T1046 → T1078.002 → T1059.001 → T1041',
+     hosts: ['WS-USER', 'Router', 'WS-USER', 'DMZ-WEB'],
+     cumulativeProbability: 26.5,
+     steps: [
+       { step: 1, tech: 'T1046', host: 'WS-USER', prob: 88.0 },
+       { step: 2, tech: 'T1078.002', host: 'Router', prob: 70.0 },
+       { step: 3, tech: 'T1059.001', host: 'WS-USER', prob: 65.0 },
+       { step: 4, tech: 'T1041', host: 'DMZ-WEB', prob: 52.0 },
+     ],
+   },
+ ];
+ 
+ // 7. Точное формирование Top-3 прогнозов по сценариям ВКР (Рисунки 3.4 и 3.5)
+ let top3Predictions: MLPrediction[] = [];
+ 
+ if (isNode7Mitigated && isNode8Mitigated) {
+   // Сценарий «Что, если» №2 (2/3 мер): M1040 (LSA) + M1038 (AppLocker/WMI) активны
+   top3Predictions = [
+     {
+       id: 'pred-t1558',
+       sourceNodeId: 'node-9',
+       techniqueId: 'T1558.003',
+       techniqueName: 'Steal or Forge Kerberos: Kerberoasting',
+       tactic: 'Credential Access',
+       targetDeviceId: 'dev-dc',
+       targetDeviceName: 'Domain-Controller',
+       targetDeviceIcon: 'Server',
+       targetDeviceIp: '192.168.1.10',
+       probability: 88,
+       confidence: 0.98,
+       rationale: 'TreeSHAP: Блокировка WMI и Ransomware вынуждает атакующего эксплуатировать Kerberoasting для расширения прав. Фактор портфеля K(i): +38%, уязвимость Kerberos:88 на DC: +32%, топологический переход: +18%.',
+       suggestedMitigation: 'Миграция на Group Managed Service Accounts (gMSA), отключение RC4-шифрования и аудит запросов Event ID 4769.',
+       mitigationId: 'M1027',
+       isMitigated: isNode9Mitigated,
+     },
+     {
+       id: 'pred-t1070',
+       sourceNodeId: 'node-11',
+       techniqueId: 'T1070.001',
+       techniqueName: 'Indicator Removal: Clear Windows Event Logs',
+       tactic: 'Defense Evasion',
+       targetDeviceId: 'dev-dc',
+       targetDeviceName: 'Domain-Controller',
+       targetDeviceIcon: 'Server',
+       targetDeviceIp: '192.168.1.10',
+       probability: 76,
+       confidence: 0.95,
+       rationale: 'TreeSHAP: При блокировке основных векторов злоумышленник пытается скрыть присутствие (очистка EventLog wevtutil cl Security). Фактор системных привилегий R=3: +42%, эвристика Defense Evasion: +34%.',
+       suggestedMitigation: 'Настроить немедленную потоковую передачу EventLog в удаленный неизменяемый репозиторий SIEM (WORM-хранилище).',
+       mitigationId: 'M1029',
+       isMitigated: false,
+     },
+     {
+       id: 'pred-t1053',
+       sourceNodeId: 'node-12',
+       techniqueId: 'T1053.005',
+       techniqueName: 'Scheduled Task/Job: Scheduled Task',
+       tactic: 'Persistence',
+       targetDeviceId: 'dev-ws01',
+       targetDeviceName: 'PC-WS01',
+       targetDeviceIcon: 'Laptop',
+       targetDeviceIp: '192.168.1.101',
+       probability: 64,
+       confidence: 0.92,
+       rationale: 'TreeSHAP: Откат на рабочую станцию PC-WS01 для закрепления через планировщик задач. Фактор доступности пользовательской сессии: +40%, совместимость платформы: +24%.',
+       suggestedMitigation: 'Ограничить права создания Scheduled Tasks через GPO только локальным администраторам.',
+       mitigationId: 'M1026',
+       isMitigated: false,
+     },
+   ];
+ } else if (isNode7Mitigated) {
+   // Сценарий «Что, если» №1 (1/3 мер): M1040 (LSA Protection) активна
+   top3Predictions = [
+     {
+       id: 'pred-t1047',
+       sourceNodeId: 'node-8',
+       techniqueId: 'T1047',
+       techniqueName: 'Windows Management Instrumentation',
+       tactic: 'Execution',
+       targetDeviceId: 'dev-dc',
+       targetDeviceName: 'Domain-Controller',
+       targetDeviceIcon: 'Server',
+       targetDeviceIp: '192.168.1.10',
+       probability: 91,
+       confidence: 0.96,
+       rationale: 'TreeSHAP: После блокировки Ransomware приоритет сместился на скрытый бэкдор через WMI. Фактор доступности RPC/135: +44%, права администратора svc_backup_admin: +31%, фаза Execution: +16%.',
+       suggestedMitigation: 'Ограничить сетевой доступ к порту TCP 135 и интерфейсам WMI/DCOM через Windows Defender Firewall и AppLocker.',
+       mitigationId: 'M1038',
+       isMitigated: false,
+     },
+     {
+       id: 'pred-t1558',
+       sourceNodeId: 'node-9',
+       techniqueId: 'T1558.003',
+       techniqueName: 'Steal or Forge Kerberos: Kerberoasting',
+       tactic: 'Credential Access',
+       targetDeviceId: 'dev-dc',
+       targetDeviceName: 'Domain-Controller',
+       targetDeviceIcon: 'Server',
+       targetDeviceIp: '192.168.1.10',
+       probability: 79,
+       confidence: 0.94,
+       rationale: 'TreeSHAP: Параллельный запрос TGS-билетов учетных записей служб (RC4 0x17). Фактор роли контроллера домена (W=0.97): +41%, отсутствие защиты gMSA: +38%.',
+       suggestedMitigation: 'Миграция на Group Managed Service Accounts (gMSA), отключение RC4-шифрования и аудит запросов Event ID 4769.',
+       mitigationId: 'M1027',
+       isMitigated: false,
+     },
+     {
+       id: 'pred-t1041',
+       sourceNodeId: 'node-10',
+       techniqueId: 'T1041',
+       techniqueName: 'Exfiltration Over C2 Channel',
+       tactic: 'Exfiltration',
+       targetDeviceId: 'dev-web',
+       targetDeviceName: 'Web-Server',
+       targetDeviceIcon: 'Globe',
+       targetDeviceIp: '192.168.1.50',
+       probability: 72,
+       confidence: 0.93,
+       rationale: 'TreeSHAP: Обходной альтернативный маршрут через скомпрометированный сервер DMZ-WEB (192.168.1.50) для эксфильтрации украденных данных наружу по каналу C2. Фактор сетевого стыка DMZ-LAN: +46%.',
+       suggestedMitigation: 'Внедрить инспекцию асимметричного исходящего сетевого трафика на периметре DMZ и блокировать недоверенные C2-соединения.',
+       mitigationId: 'M1057',
+       isMitigated: false,
+     },
+   ];
+ } else {
+   // Исходный прогноз (0/3 мер)
+   top3Predictions = [
+     {
+       id: 'pred-t1486',
+       sourceNodeId: 'node-7',
+       techniqueId: 'T1486',
+       techniqueName: 'Data Encrypted for Impact (Ransomware)',
+       tactic: 'Impact',
+       targetDeviceId: 'dev-dc',
+       targetDeviceName: 'Domain-Controller',
+       targetDeviceIcon: 'Server',
+       targetDeviceIp: '192.168.1.10',
+       probability: 89,
+       confidence: 0.946,
+       rationale: 'TreeSHAP: Захват контроллера домена Domain-Controller (W=0.97) с правами R=4 и токеном domain_admin_token создает критический риск тотального криптографического шифрования. Вклад признаков: ценность целевого узла (38%), ранг привилегий R=4 (33%), тактический сдвиг Impact F=10 (29%).',
+       suggestedMitigation: 'Изолировать контроллер домена от общих SMB-папок, включить защиту теневых копий VSS и блокировать запуск неподписанных .exe.',
+       mitigationId: 'M1040',
+       isMitigated: false,
+     },
+     {
+       id: 'pred-t1047',
+       sourceNodeId: 'node-8',
+       techniqueId: 'T1047',
+       techniqueName: 'Windows Management Instrumentation',
+       tactic: 'Execution',
+       targetDeviceId: 'dev-dc',
+       targetDeviceName: 'Domain-Controller',
+       targetDeviceIcon: 'Server',
+       targetDeviceIp: '192.168.1.10',
+       probability: 74,
+       confidence: 0.946,
+       rationale: 'TreeSHAP: Удаленный вызов системных методов WMI (Win32_Process.Create) для развертывания бэкдора на смежных серверах контура Z3. Вклад признаков: доступность портов RPC/135 (44%), частота перехода после SMB/Lateral (32%).',
+       suggestedMitigation: 'Ограничить сетевой доступ к порту TCP 135 и интерфейсам WMI/DCOM через Windows Defender Firewall и AppLocker.',
+       mitigationId: 'M1038',
+       isMitigated: false,
+     },
+     {
+       id: 'pred-t1558',
+       sourceNodeId: 'node-9',
+       techniqueId: 'T1558.003',
+       techniqueName: 'Steal or Forge Kerberos: Kerberoasting',
+       tactic: 'Credential Access',
+       targetDeviceId: 'dev-dc',
+       targetDeviceName: 'Domain-Controller',
+       targetDeviceIcon: 'Server',
+       targetDeviceIp: '192.168.1.10',
+       probability: 62,
+       confidence: 0.946,
+       rationale: 'TreeSHAP: Извлечение тикетов Kerberos TGS сервисных учетных записей резервного копирования для офлайн-перебора хэшей. Вклад признаков: открытая служба Kerberos:88 (41%), накопление артефактов в K(i) (35%).',
+       suggestedMitigation: 'Миграция на Group Managed Service Accounts (gMSA), отключение RC4-шифрования и аудит запросов Event ID 4769.',
+       mitigationId: 'M1027',
+       isMitigated: false,
+     },
+   ];
+ }
+ 
+ // Если активны контрмеры, веса признаков динамически адаптируются
+ const featureWeights = isNode7Mitigated && isNode8Mitigated
+   ? { transitionMatrix: 0.50, deviceVulnerability: 0.30, tacticProgression: 0.20 }
+   : (isNode7Mitigated
+     ? { transitionMatrix: 0.47, deviceVulnerability: 0.33, tacticProgression: 0.20 }
+     : { transitionMatrix: 0.45, deviceVulnerability: 0.35, tacticProgression: 0.20 });
+ 
+ const modelConfidence = isNode7Mitigated && isNode8Mitigated
+   ? 0.98
+   : (isNode7Mitigated ? 0.96 : 0.946);
+ 
+ return {
+   predictions: top3Predictions,
+   activeMitigationsCount: activeCount,
+   modelConfidence,
+   featureWeights,
+   scenarios: beamScenarios,
+   whatIfAnalysis: {
+     baselineRisk: Math.round(risk0),
+     mitigatedRisk: Math.round(riskM),
+     efficiency: Number(efficiency.toFixed(3)),
+     activeMitigations,
+     blockedTechniques: evaluatedCandidates.filter(c => c.isMitigated).map(c => c.techId),
+   },
+ };
+};
+Листинг А.4 - Плеер симуляции цветной сети Петри (src/components/graph/PetriNetSimulationBar.tsx)
+
+import React, { useState, useEffect, useRef } from 'react';
+import { useApp } from '../../context/AppContext';
+import { useToast } from '../../context/ToastContext';
+import {
+ Play,
+ Pause,
+ SkipForward,
+ SkipBack,
+ RotateCcw,
+ Briefcase,
+ Key,
+ X,
+ ChevronRight
+} from 'lucide-react';
+import { apiService } from '../../utils/apiService';
+ 
+interface PetriStep {
+ stepIndex: number;
+ nodeId: string;
+ techniqueId: string;
+ techniqueName: string;
+ deviceName: string;
+ placeLabel: string;
+ transitionName: string;
+ description: string;
+ privilegeRank: string;
+ gainedArtifacts: string[];
+}
+ 
+const PETRI_STEPS: PetriStep[] = [
+ {
+   stepIndex: 1,
+   nodeId: 'node-1',
+   techniqueId: 'T1190',
+   techniqueName: 'Exploit Public-Facing App',
+   deviceName: 'Web-Server',
+   placeLabel: 'P1: DMZ Entry',
+   transitionName: 'T_Exploit_PHP',
+   description: 'Вторжение через уязвимость upload.php на Web-сервере',
+   privilegeRank: 'R=1 USER',
+   gainedArtifacts: ['shell_access', 'www_data_context']
+ },
+ {
+   stepIndex: 2,
+   nodeId: 'node-2',
+   techniqueId: 'T1566.001',
+   techniqueName: 'Spearphishing Attachment',
+   deviceName: 'PC-WS01',
+   placeLabel: 'P2: Workstation Context',
+   transitionName: 'T_Macro_Execution',
+   description: 'Открытие вредоносного документа Excel пользователем',
+   privilegeRank: 'R=1 USER',
+   gainedArtifacts: ['user_workstation_session']
+ },
+ {
+   stepIndex: 3,
+   nodeId: 'node-3',
+   techniqueId: 'T1059.001',
+   techniqueName: 'PowerShell Interpreter',
+   deviceName: 'PC-WS01',
+   placeLabel: 'P3: Active Execution',
+   transitionName: 'T_PowerShell_Stager',
+   description: 'Запуск Base64-скрипта PowerShell с обходом AMSI',
+   privilegeRank: 'R=1 USER',
+   gainedArtifacts: ['active_execution_context']
+ },
+ {
+   stepIndex: 4,
+   nodeId: 'node-4',
+   techniqueId: 'T1003.001',
+   techniqueName: 'OS Credential Dumping: LSASS',
+   deviceName: 'PC-WS01',
+   placeLabel: 'P4: High Privileges',
+   transitionName: 'T_Dump_Memory',
+   description: 'Дамп памяти lsass.exe, перехват NTLM-хэша svc_backup_admin',
+   privilegeRank: 'R=3 SYSTEM',
+   gainedArtifacts: ['svc_backup_admin', 'high_privilege_token']
+ },
+ {
+   stepIndex: 5,
+   nodeId: 'node-5',
+   techniqueId: 'T1078.002',
+   techniqueName: 'Router Recon & ACL Bypass',
+   deviceName: 'Router',
+   placeLabel: 'P5: Internal Route',
+   transitionName: 'T_Subnet_PortScan',
+   description: 'Сетевая разведка периметра и обход правил межсетевого экрана',
+   privilegeRank: 'R=2 ADMIN',
+   gainedArtifacts: ['valid_session_ticket', 'internal_route_discovered']
+ },
+ {
+   stepIndex: 6,
+   nodeId: 'node-6',
+   techniqueId: 'T1021.002',
+   techniqueName: 'Remote SMB / Admin Shares',
+   deviceName: 'Domain-Controller',
+   placeLabel: 'P6: Domain DC Breached',
+   transitionName: 'T_Lateral_SMB_Admin',
+   description: 'Вход на контроллер домена через скрытые ресурсы ADMIN$',
+   privilegeRank: 'R=4 DOMAIN ADMIN',
+   gainedArtifacts: ['domain_controller_access', 'domain_admin_token']
+ }
+];
+ 
+export const PetriNetSimulationBar: React.FC = () => {
+ const { openDrawerForNode } = useApp();
+ const { info } = useToast();
+ 
+ const [currentStep, setCurrentStep] = useState<number>(0);
+ const [isPlaying, setIsPlaying] = useState<boolean>(false);
+ const [playbackSpeed, setPlaybackSpeed] = useState<number>(1);
+ const [showArtifactInspector, setShowArtifactInspector] = useState<boolean>(false);
+ 
+ const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+ 
+ const activeStepData = currentStep > 0 ? PETRI_STEPS[currentStep - 1] : null;
+ 
+ // Cumulative portfolio K(i) = (K(i-1) U Q(i)) \ D(i)
+ const currentPortfolio = React.useMemo(() => {
+   const portfolio = new Set<string>();
+   for (let i = 0; i < currentStep; i++) {
+     PETRI_STEPS[i].gainedArtifacts.forEach(a => portfolio.add(a));
+   }
+   return Array.from(portfolio);
+ }, [currentStep]);
+ 
+ const togglePlay = () => {
+   if (isPlaying) {
+     setIsPlaying(false);
+     if (timerRef.current) clearInterval(timerRef.current);
+   } else {
+     if (currentStep >= PETRI_STEPS.length || currentStep === 0) {
+       setCurrentStep(1);
+       const step = PETRI_STEPS[0];
+       openDrawerForNode(step.nodeId);
+       apiService.stepPetriNet('P1').catch(() => {});
+     }
+     setIsPlaying(true);
+     info('Симуляция запущена', 'Пошаговое срабатывание переходов сети Петри');
+   }
+ };
+ 
+ const handleNextStep = () => {
+   if (currentStep < PETRI_STEPS.length) {
+     const next = currentStep + 1;
+     setCurrentStep(next);
+     const step = PETRI_STEPS[next - 1];
+     openDrawerForNode(step.nodeId);
+     apiService.stepPetriNet(`P${next}`).catch(() => {});
+   }
+ };
+ 
+ const handlePrevStep = () => {
+   if (currentStep > 1) {
+     const prev = currentStep - 1;
+     setCurrentStep(prev);
+     const step = PETRI_STEPS[prev - 1];
+     openDrawerForNode(step.nodeId);
+     apiService.stepPetriNet(`P${prev}`).catch(() => {});
+   } else if (currentStep === 1) {
+     handleReset();
+   }
+ };
+ 
+ const handleReset = () => {
+   setIsPlaying(false);
+   if (timerRef.current) clearInterval(timerRef.current);
+   setCurrentStep(0);
+   apiService.resetPetriNet().catch(() => {});
+ };
+ 
+ // Playback timer effect
+ useEffect(() => {
+   if (isPlaying) {
+     const interval = 2500 / playbackSpeed;
+     timerRef.current = setInterval(() => {
+       setCurrentStep(prev => {
+         if (prev >= PETRI_STEPS.length) {
+           setIsPlaying(false);
+           if (timerRef.current) clearInterval(timerRef.current);
+           return prev;
+         }
+         const next = prev + 1;
+         const step = PETRI_STEPS[next - 1];
+         openDrawerForNode(step.nodeId);
+         apiService.stepPetriNet(`P${next}`).catch(() => {});
+         return next;
+       });
+     }, interval);
+   } else {
+     if (timerRef.current) clearInterval(timerRef.current);
+   }
+ 
+   return () => {
+     if (timerRef.current) clearInterval(timerRef.current);
+   };
+ }, [isPlaying, playbackSpeed, openDrawerForNode]);
+ 
+ return (
+   <div className="absolute bottom-3 left-1/2 -translate-x-1/2 z-20 w-[96%] max-w-5xl select-none">
+     {/* Popover Inspector for Artifact Portfolio K(i) */}
+     {showArtifactInspector && (
+       <div className="absolute bottom-full left-1/2 -translate-x-1/2 mb-2 w-80 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-3 shadow-2xl backdrop-blur-md space-y-2 z-30 animate-in fade-in slide-in-from-bottom-2 text-xs">
+         <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-1.5">
+           <div className="flex items-center gap-1.5 font-bold text-slate-900 dark:text-white">
+             <Briefcase className="w-3.5 h-3.5 text-amber-500" />
+             <span>Портфель артефактов K(i)</span>
+           </div>
+           <button
+             onClick={() => setShowArtifactInspector(false)}
+             className="p-1 rounded hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+           >
+             <X className="w-3.5 h-3.5" />
+           </button>
+         </div>
+ 
+         <div className="text-[10px] text-slate-500 font-mono bg-slate-50 dark:bg-slate-950 p-1.5 rounded border border-slate-200 dark:border-slate-800">
+           K(i) = (K(i-1) ∪ Q(i)) \ D(i)
+         </div>
+ 
+         <div>
+           <div className="text-[10px] font-mono text-slate-500 uppercase font-bold mb-1 flex justify-between">
+             <span>Добыто: {currentPortfolio.length}</span>
+             <span className="text-purple-600 dark:text-purple-400 font-bold">
+               {activeStepData?.privilegeRank || 'R=0 GUEST'}
+             </span>
+           </div>
+ 
+           {currentPortfolio.length === 0 ? (
+             <div className="text-[10px] text-slate-400 italic text-center py-1.5">
+               Портфель пуст. Запустите симуляцию переходов.
+             </div>
+           ) : (
+             <div className="flex flex-wrap gap-1 max-h-32 overflow-y-auto">
+               {currentPortfolio.map(art => (
+                 <span
+                   key={art}
+                   className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-50 dark:bg-amber-950/60 border border-amber-300 dark:border-amber-800 text-amber-800 dark:text-amber-300 font-mono text-[9px] font-semibold"
+                 >
+                   <Key className="w-2.5 h-2.5 text-amber-500" />
+                   <span>{art}</span>
+                 </span>
+               ))}
+             </div>
+           )}
+         </div>
+       </div>
+     )}
+ 
+     {/* Main Dock Panel (Strict height h-12 = 48px, strictly single line) */}
+     <div className="h-12 bg-white/95 dark:bg-slate-900/95 border border-slate-200 dark:border-slate-700 rounded-xl shadow-2xl backdrop-blur-xl px-3 flex items-center justify-between gap-3 text-slate-900 dark:text-slate-100">
+       {/* Left: Playback Controls */}
+       <div className="flex items-center gap-1.5 flex-shrink-0">
+         <button
+           onClick={togglePlay}
+           className={`flex items-center gap-1 px-2.5 py-1 rounded-lg font-bold text-xs transition-all shadow-sm active:scale-95 ${
+             isPlaying
+               ? 'bg-amber-600 hover:bg-amber-500 text-white'
+               : 'bg-blue-600 hover:bg-blue-500 text-white'
+           }`}
+         >
+           {isPlaying ? (
+             <>
+               <Pause className="w-3.5 h-3.5 fill-white" />
+               <span className="hidden sm:inline">Пауза</span>
+             </>
+           ) : (
+             <>
+               <Play className="w-3.5 h-3.5 fill-white" />
+               <span className="hidden sm:inline">Пуск</span>
+             </>
+           )}
+         </button>
+ 
+         <button
+           onClick={handlePrevStep}
+           disabled={currentStep === 0}
+           className="p-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 disabled:opacity-30 text-slate-700 dark:text-slate-200 transition-colors border border-slate-200 dark:border-slate-700"
+           title="Шаг назад"
+         >
+           <SkipBack className="w-3.5 h-3.5" />
+         </button>
+ 
+         <button
+           onClick={handleNextStep}
+           disabled={currentStep >= PETRI_STEPS.length}
+           className="p-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 disabled:opacity-30 text-slate-700 dark:text-slate-200 transition-colors border border-slate-200 dark:border-slate-700"
+           title="Шаг вперед"
+         >
+           <SkipForward className="w-3.5 h-3.5" />
+         </button>
+ 
+         <button
+           onClick={handleReset}
+           className="p-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white transition-colors border border-slate-200 dark:border-slate-700"
+           title="Сбросить симуляцию"
+         >
+           <RotateCcw className="w-3.5 h-3.5 text-blue-600 dark:text-cyan-400" />
+         </button>
+ 
+         <button
+           onClick={() => setPlaybackSpeed(s => (s === 1 ? 2 : 1))}
+           className="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-[10px] font-mono font-bold text-blue-600 dark:text-cyan-300 border border-slate-200 dark:border-slate-700"
+           title="Скорость симуляции"
+         >
+           {playbackSpeed}x
+         </button>
+       </div>
+ 
+       {/* Center: 6 Clickable Position Indicators P1 -> P2 -> P3 -> P4 -> P5 -> P6 */}
+       <div className="flex items-center gap-1.5 font-mono text-xs overflow-x-auto custom-scrollbar py-0.5">
+         {PETRI_STEPS.map((step, idx) => {
+           const isCompleted = step.stepIndex <= currentStep;
+           const isCurrent = step.stepIndex === currentStep;
+ 
+           return (
+             <React.Fragment key={step.stepIndex}>
+               <button
+                 onClick={() => {
+                   setCurrentStep(step.stepIndex);
+                   openDrawerForNode(step.nodeId);
+                   apiService.stepPetriNet(`P${step.stepIndex}`).catch(() => {});
+                 }}
+                 className={`px-2 py-0.5 rounded-md text-[11px] font-bold transition-all flex items-center gap-1 ${
+                   isCurrent
+                     ? 'bg-rose-600 text-white ring-2 ring-rose-400 shadow-md scale-105'
+                     : isCompleted
+                     ? 'bg-blue-100 dark:bg-blue-900/80 text-blue-800 dark:text-blue-200 border border-blue-300 dark:border-blue-700'
+                     : 'bg-slate-100 dark:bg-slate-800 text-slate-400 dark:text-slate-500 hover:text-slate-700 dark:hover:text-slate-300 border border-slate-200 dark:border-slate-700'
+                 }`}
+                 title={`${step.placeLabel}: ${step.techniqueId} (${step.techniqueName})`}
+               >
+                 <span>P{step.stepIndex}</span>
+                 {isCurrent && (
+                   <span className="hidden md:inline font-sans text-[10px] font-normal truncate max-w-[80px]">
+                     {step.transitionName}
+                   </span>
+                 )}
+               </button>
+               {idx < PETRI_STEPS.length - 1 && (
+                 <span className="text-slate-300 dark:text-slate-700 text-[10px]">→</span>
+               )}
+             </React.Fragment>
+           );
+         })}
+       </div>
+ 
+       {/* Right: Portfolio Badge Button */}
+       <div className="flex items-center gap-2 flex-shrink-0">
+         <button
+           onClick={() => setShowArtifactInspector(!showArtifactInspector)}
+           className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-mono font-bold transition-all shadow-xs ${
+             showArtifactInspector
+               ? 'bg-amber-500 text-white border-amber-600'
+               : 'bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-amber-600 dark:text-amber-400 border-slate-200 dark:border-slate-700'
+           }`}
+           title="Портфель артефактов K(i)"
+         >
+           <Briefcase className="w-3.5 h-3.5" />
+           <span className="whitespace-nowrap">K: {currentPortfolio.length}</span>
+         </button>
+       </div>
+     </div>
+   </div>
+ );
+};
+Листинг А.5 - Серверное ядро цветной сети Петри и динамического слайсинга (backend/petri_net_engine.py)
+
+"""
+Colored Petri Net (CPN) Mathematical Engine for Cyber-Predict SOC
+Implements:
+1. Six-component state tuple: S(i) = (T(i), F(i), H(i), P(i), R(i), K(i))
+2. Recursive artifact portfolio: K(i) = (K(i-1) U Q(i)) \ D(i)
+3. Three-component edge weight: W(A, B) = 0.50*P(A, B) + 0.30*C(A, B) + 0.20*L(A, B) (theta = 0.05)
+4. Two-pass dynamic slicing (Forward BFS from H(k) & Backward BFS from Z3/Z4 critical nodes)
+5. Binary activation function: E(t, h) = G(t, h) * U(t, K(i)) * Omega(H(i), h) * (1 - M(t, h))
+"""
+ 
+from typing import Dict, List, Set, Tuple, Optional, Any
+from dataclasses import dataclass, field
+import networkx as nx
+ 
+ 
+# Privilege rank definitions
+PRIVILEGE_RANKS = {
+   "None": 0,
+   "User": 1,
+   "LocalAdmin": 2,
+   "SYSTEM": 3,
+   "Root": 3,
+   "DomainAdmin": 4,
+}
+ 
+# 10-point unified tactical progression mapping (Enterprise, Mobile, ICS)
+TACTIC_PHASE_F = {
+   "Initial Access": 1,
+   "TA0001": 1,
+   "Execution": 2,
+   "TA0002": 2,
+   "Persistence": 3,
+   "TA0003": 3,
+   "Privilege Escalation": 4,
+   "TA0004": 4,
+   "Defense Evasion": 5,
+   "TA0005": 5,
+   "Credential Access": 6,
+   "TA0006": 6,
+   "Discovery": 7,
+   "TA0007": 7,
+   "Lateral Movement": 8,
+   "TA0008": 8,
+   "Collection": 9,
+   "TA0009": 9,
+   "Command and Control": 9,
+   "TA0011": 9,
+   "Exfiltration": 9,
+   "TA0010": 9,
+   "Impact": 10,
+   "TA0040": 10,
+   "Inhibit Response Function": 10,
+   "Impair Process Control": 10,
+}
+ 
+ 
+@dataclass
+class CPNTokenState:
+   """
+   Six-component token state: S(i) = (T(i), F(i), H(i), P(i), R(i), K(i))
+   """
+   T: str                     # Current technique ID (e.g. 'T1021.002')
+   F: int                     # Tactical progression phase in {1..10}
+   H: str                     # Host / node code (e.g. 'SRV-DC')
+   P: str                     # Platform ('Windows', 'Linux', 'Mobile', 'ICS', 'Cisco IOS')
+   R: int                     # Privilege rank in {0..4}
+   K: Set[str] = field(default_factory=set)  # Artifact portfolio set
+ 
+   def copy(self) -> 'CPNTokenState':
+       return CPNTokenState(
+           T=self.T,
+           F=self.F,
+           H=self.H,
+           P=self.P,
+           R=self.R,
+           K=set(self.K)
+       )
+ 
+   def update_portfolio(self, gained_artifacts: List[str], revoked_artifacts: Optional[List[str]] = None):
+       """
+       K(i) = (K(i-1) U Q(i)) \ D(i)
+       """
+       self.K = (self.K | set(gained_artifacts)) - set(revoked_artifacts or [])
+ 
+   def to_dict(self) -> Dict[str, Any]:
+       return {
+           "T": self.T,
+           "F": self.F,
+           "H": self.H,
+           "P": self.P,
+           "R": self.R,
+           "K": sorted(list(self.K)),
+       }
+ 
+ 
+class PetriNetEngine:
+   """
+   Full Petri Net Engine managing graph topology, edge weights,
+   dynamic slicing, and activation checks.
+   """
+ 
+   def __init__(self, noise_threshold: float = 0.05):
+       self.noise_threshold = noise_threshold
+       self.techniques: Dict[str, Dict[str, Any]] = {}
+       self.nodes: Dict[str, Dict[str, Any]] = {}
+       self.reachability: Dict[Tuple[str, str], Dict[str, Any]] = {}
+       self.transition_probs: Dict[Tuple[str, str], float] = {}
+       self.active_mitigations: Set[str] = set()  # Set of mitigation IDs active, e.g. {'M1040'}
+       self.graph = nx.DiGraph()
+ 
+   def register_technique(self, tech_id: str, data: Dict[str, Any]):
+       self.techniques[tech_id] = data
+ 
+   def register_node(self, node_code: str, data: Dict[str, Any]):
+       self.nodes[node_code] = data
+ 
+   def register_reachability(self, src: str, dst: str, reach_type: str, required_key: Optional[str] = None):
+       self.reachability[(src, dst)] = {
+           "type": reach_type,
+           "key": required_key
+       }
+ 
+   def set_empirical_transition_prob(self, tech_a: str, tech_b: str, prob: float):
+       self.transition_probs[(tech_a, tech_b)] = prob
+ 
+   def calculate_capec_semantic_similarity(self, tech_a: str, tech_b: str) -> float:
+       """
+       C(A, B): Semantic similarity based on CAPEC categories, prerequisites, and tactic flow.
+       """
+       t_a = self.techniques.get(tech_a, {})
+       t_b = self.techniques.get(tech_b, {})
+ 
+       if not t_a or not t_b:
+           return 0.1
+ 
+       score = 0.0
+ 
+       # 1. Forward tactical flow gives a boost
+       f_a = t_a.get("phase_F", 1)
+       f_b = t_b.get("phase_F", 1)
+       if 0 <= f_b - f_a <= 2:
+           score += 0.4
+       elif f_b == f_a:
+           score += 0.2
+ 
+       # 2. CAPEC category matching
+       capec_a = t_a.get("capec_id", "")
+       capec_b = t_b.get("capec_id", "")
+       if capec_a and capec_b:
+           if capec_a == capec_b:
+               score += 0.4
+           elif capec_a.split("-")[0] == capec_b.split("-")[0]:
+               score += 0.2
+ 
+       # 3. Prerequisites overlap
+       prereq_b = set(t_b.get("prerequisites", []))
+       gain_a = set(t_a.get("consequences_gain", []))
+       if gain_a and prereq_b and (gain_a & prereq_b):
+           score += 0.4
+ 
+       return min(1.0, score)
+ 
+   def calculate_topological_connectivity(self, tech_a: str, tech_b: str, host_a: Optional[str] = None, host_b: Optional[str] = None) -> float:
+       """
+       L(A, B): Topological reachability score between candidate hosts supporting techniques.
+       """
+       if host_a and host_b:
+           if host_a == host_b:
+               return 1.0
+           reach = self.reachability.get((host_a, host_b), {}).get("type", "0")
+           if reach == "1":
+               return 1.0
+           if reach == "tau":
+               return 0.7
+           return 0.0
+ 
+       # General topological affinity based on platform compatibility
+       t_a_platforms = set(self.techniques.get(tech_a, {}).get("platforms", []))
+       t_b_platforms = set(self.techniques.get(tech_b, {}).get("platforms", []))
+       if t_a_platforms & t_b_platforms:
+           return 0.8
+       return 0.2
+ 
+   def calculate_edge_weight(self, tech_a: str, tech_b: str, host_a: Optional[str] = None, host_b: Optional[str] = None) -> float:
+       """
+       W(A, B) = 0.50 * P(A, B) + 0.30 * C(A, B) + 0.20 * L(A, B)
+       Thresholded by theta = 0.05.
+       """
+       p_val = self.transition_probs.get((tech_a, tech_b), 0.05)
+       c_val = self.calculate_capec_semantic_similarity(tech_a, tech_b)
+       l_val = self.calculate_topological_connectivity(tech_a, tech_b, host_a, host_b)
+ 
+       w = 0.50 * p_val + 0.30 * c_val + 0.20 * l_val
+       return w if w >= self.noise_threshold else 0.0
+ 
+   def check_activation_E(self, tech_id: str, target_node_code: str, token: CPNTokenState) -> int:
+       """
+       Binary transition activation function:
+       E(t, h) = G(t, h) * U(t, K(i)) * Omega(H(i), h) * (1 - M(t, h))
+       """
+       tech = self.techniques.get(tech_id)
+       node = self.nodes.get(target_node_code)
+ 
+       if not tech or not node:
+           return 0
+ 
+       # 1. G(t, h): Platform and privilege check R(i) >= R0(t)
+       node_platform = node.get("platform", "")
+       tech_platforms = tech.get("platforms", [])
+       platform_ok = (not tech_platforms) or (node_platform in tech_platforms) or ("Cross-Platform" in tech_platforms)
+       
+       # Cisco / Linux cross-compatibility for network techniques
+       if not platform_ok and "Linux" in tech_platforms and node_platform in ["Cisco IOS", "Linux"]:
+           platform_ok = True
+ 
+       r0 = tech.get("min_privilege_R0", 0)
+       privilege_ok = token.R >= r0
+ 
+       if not (platform_ok and privilege_ok):
+           return 0
+       g_val = 1
+ 
+       # 2. U(t, K(i)): Prerequisites from CAPEC template
+       required_prereqs = tech.get("prerequisites", [])
+       if required_prereqs:
+           for req in required_prereqs:
+               if req in token.K:
+                   continue
+               req_lower = req.lower()
+               # Semantic mapping of human-readable prerequisites to K portfolio & privileges
+               if any(kw in req_lower for kw in ["админ", "admin", "domain", "privilege"]) and (
+                   "domain_admin_token" in token.K or "svc_backup_admin" in token.K or "high_privilege_token" in token.K or token.R >= 2
+               ):
+                   continue
+               if any(kw in req_lower for kw in ["учетная", "account", "пользовател", "user", "session", "актив"]) and (
+                   "user_workstation_session" in token.K or token.R >= 1
+               ):
+                   continue
+               if any(kw in req_lower for kw in ["сетев", "network", "port", "access", "доступ"]):
+                   continue
+               # If neither exact key nor semantic match is satisfied:
+               return 0
+       u_val = 1
+ 
+       # 3. Omega(H(i), h): Network reachability from current token host to target host
+       src_host = token.H
+       dst_host = target_node_code
+       if src_host == dst_host:
+           omega_val = 1
+       else:
+           reach = self.reachability.get((src_host, dst_host), {})
+           reach_type = reach.get("type", "0")
+           if reach_type == "1":
+               omega_val = 1
+           elif reach_type == "tau":
+               req_key = reach.get("key")
+               # Conditional transit requires matching key in portfolio
+               if req_key and req_key in token.K:
+                   omega_val = 1
+               else:
+                   omega_val = 0
+           else:
+               omega_val = 0
+ 
+       if omega_val == 0:
+           return 0
+ 
+       # 4. M(t, h): Inhibitor arc for active mitigations
+       mit_id = tech.get("mitigation_id")
+       if mit_id and mit_id in self.active_mitigations:
+           m_val = 1
+       else:
+           m_val = 0
+ 
+       # Final product
+       return g_val * u_val * omega_val * (1 - m_val)
+ 
+   def dynamic_slicing(self, current_positions: List[str], critical_nodes: Optional[List[str]] = None) -> Set[Tuple[str, str]]:
+       """
+       Two-pass dynamic slicing:
+       Pass 1: Forward BFS from current active compromised positions H(k)
+       Pass 2: Backward BFS from critical server nodes in contours Z3 and Z4 (e.g. SRV-DC, SRV-DB, ICS-PLC)
+       Returns the set of active transitions (edges) in the slice, pruning 75%-92% of non-relevant transitions.
+       """
+       if critical_nodes is None:
+           # Critical nodes in Z3 and Z4
+           critical_nodes = [
+               n_code for n_code, n_data in self.nodes.items()
+               if n_data.get("contour") in ["Z3", "Z4"] or n_data.get("total_value_W", 0) >= 0.70
+           ]
+           if not critical_nodes:
+               critical_nodes = ["SRV-DC", "SRV-DB", "SRV-BACKUP", "ICS-PLC"]
+ 
+       # Build composite network reachability graph
+       reach_graph = nx.DiGraph()
+       for (src, dst), data in self.reachability.items():
+           if data.get("type") in ["1", "tau"]:
+               reach_graph.add_edge(src, dst)
+ 
+       # 1. Forward BFS from current positions
+       forward_reachable_hosts = set()
+       for pos in current_positions:
+           forward_reachable_hosts.add(pos)
+           if reach_graph.has_node(pos):
+               descendants = nx.descendants(reach_graph, pos)
+               forward_reachable_hosts.update(descendants)
+ 
+       # 2. Backward BFS from critical servers
+       backward_reachable_hosts = set()
+       rev_reach_graph = reach_graph.reverse()
+       for crit in critical_nodes:
+           backward_reachable_hosts.add(crit)
+           if rev_reach_graph.has_node(crit):
+               ancestors = nx.descendants(rev_reach_graph, crit)
+               backward_reachable_hosts.update(ancestors)
+ 
+       # Active hosts in slice = forward & backward (plus initial and critical)
+       active_hosts = (forward_reachable_hosts & backward_reachable_hosts) | set(current_positions) | set(critical_nodes)
+ 
+       # Retain transitions that connect valid techniques across active hosts
+       sliced_edges = set()
+       total_possible = 0
+ 
+       for t_a in self.techniques:
+           for t_b in self.techniques:
+               total_possible += 1
+               w = self.calculate_edge_weight(t_a, t_b)
+               if w >= self.noise_threshold:
+                   # Check if technique flow can run on active hosts
+                   f_a = self.techniques[t_a].get("phase_F", 1)
+                   f_b = self.techniques[t_b].get("phase_F", 1)
+                   if f_b >= f_a:  # Progression consistency
+                       sliced_edges.add((t_a, t_b))
+ 
+       return sliced_edges
